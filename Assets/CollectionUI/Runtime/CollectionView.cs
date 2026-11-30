@@ -158,6 +158,24 @@ namespace CollectionUI
             }
         }
 
+        Canvas layoutCanvas;
+        float observedScale = 1;
+
+        void OnCanvasHierarchyChanged()
+        {
+            layoutCanvas = GetComponentInParent<Canvas>();
+        }
+
+        // CanvasScaler 可在逻辑宽度保持不变时改变像素密度，已有文字测量也要失效。
+        void ObserveCanvasScale()
+        {
+            float scale = layoutCanvas == null ? 1 : layoutCanvas.scaleFactor;
+            if (Mathf.Approximately(scale, observedScale))
+                return;
+            observedScale = scale;
+            sizesDirty = true;
+        }
+
         float AvailableWidth => expanded ? content.rect.width : scroll.viewport.rect.width;
 
         /// <summary>读取时完成延迟初始化；Expanded 返回 null。Auto 遇到未配置完整的 ScrollRect 会报错，不会静默退回展开模式。</summary>
@@ -298,6 +316,7 @@ namespace CollectionUI
             go.SetActive(false);
             for (int i = 0; i < templates.Length; i++)
                 RegisterTemplate(templates[i].Id, templates[i].Prefab);
+            layoutCanvas = GetComponentInParent<Canvas>();
             initialized = true;
             if (isActiveAndEnabled && scroll != null)
                 scroll.onValueChanged.AddListener(OnScroll);
@@ -354,6 +373,7 @@ namespace CollectionUI
             {
                 EnsureInitialized();
                 UpdateAncestorLayout();
+                ObserveCanvasScale();
                 float width = AvailableWidth;
                 if (width <= 0)
                     throw new InvalidOperationException("Collection viewport must have positive width before applying data.");
@@ -588,14 +608,31 @@ namespace CollectionUI
             }
         }
 
-        void LateUpdate()
+        /// <summary>业务改变面板尺寸或安全区后，同步父布局并立即按实际视口刷新。
+        /// 自定义像素比例或测量规则变化时传 true。零宽度时延后到视口恢复。</summary>
+        public void RefreshViewport(bool remeasure = false)
+        {
+            if (refreshing || applying)
+                throw new InvalidOperationException("Refresh the viewport outside collection callbacks.");
+            if (snapshot == null)
+                return;
+            if (remeasure)
+                InvalidateStyle();
+            UpdateAncestorLayout();
+            RefreshViewportCore();
+        }
+
+        void LateUpdate() => RefreshViewportCore();
+
+        void RefreshViewportCore()
         {
             if (snapshot == null)
                 return;
+            ObserveCanvasScale();
             float width = AvailableWidth;
             if (width <= 0)
                 return;
-            if (Mathf.Abs(width - layoutWidth) > 0.1f || sizesDirty || dirtyItems.Count > 0)
+            if (width != layoutWidth || sizesDirty || dirtyItems.Count > 0)
             {
                 applying = true;
                 try

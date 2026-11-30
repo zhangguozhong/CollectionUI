@@ -212,6 +212,35 @@ namespace CollectionUI.Tests
         }
 
         [UnityTest]
+        public IEnumerator ResolutionRefreshUsesActualPanelWidthAndCurrentPixelScale()
+        {
+            var data = Data(1);
+            data.Sections[0].Items[0].Size = ItemSize.Measured();
+            var canvas = root.GetComponent<Canvas>();
+            int measured = 0;
+            float customHeight = 60;
+            view.MeasureItem = (item, width) =>
+            {
+                measured++;
+                return new Vector2(width, customHeight * canvas.scaleFactor);
+            };
+            view.ApplySnapshot(data);
+            ((RectTransform)view.transform).sizeDelta = new Vector2(420, 800);
+            view.RefreshViewport();
+            Assert.AreEqual(420, view.Layout.ContentWidth);
+            int afterResize = measured;
+            view.RefreshViewport();
+            Assert.AreEqual(afterResize, measured);
+            canvas.scaleFactor = 2;
+            yield return null;
+            yield return null;
+            Assert.AreEqual(120, view.Layout.Entries[0].Rect.height);
+            customHeight = 75;
+            view.RefreshViewport(remeasure: true);
+            Assert.AreEqual(150, view.Layout.Entries[0].Rect.height);
+        }
+
+        [UnityTest]
         public IEnumerator ResizeRebuildsAndPreservesAnchor()
         {
             view.ApplySnapshot(Data(1000));

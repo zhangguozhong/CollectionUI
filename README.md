@@ -2,7 +2,7 @@
 
 CollectionUI 用于在 Unity UGUI 中显示分组列表、瀑布流和自动换行标签。适用于 Unity 2022.3 / UGUI 1.0，支持普通节点展开和 ScrollRect 滚动。
 
-推荐使用 **GitHub + UPM** 安装，当前稳定版本为 **v1.0.0**。安装地址、升级方式及旧版迁移说明见 [导入与演示](#1-导入与演示)。
+推荐使用 **GitHub + UPM** 安装，当前稳定版本为 **v1.1.0**。安装地址、升级方式及旧版迁移说明见 [导入与演示](#1-导入与演示)。
 
 本文只说明如何使用。示例中的业务模型、尺寸提供者及请求处理方法由使用方实现。
 
@@ -29,13 +29,13 @@ CollectionUI 用于在 Unity UGUI 中显示分组列表、瀑布流和自动换�
 3. 粘贴下面的地址并点击 `Add`：
 
 ```text
-https://github.com/zhangguozhong/CollectionUI.git?path=/Assets/CollectionUI#v1.0.0
+https://github.com/zhangguozhong/CollectionUI.git?path=/Assets/CollectionUI#v1.1.0
 ```
 
 也可以在工程 `Packages/manifest.json` 的 `dependencies` 中加入（保留已有依赖）：
 
 ```json
-"com.zhangguozhong.collectionui": "https://github.com/zhangguozhong/CollectionUI.git?path=/Assets/CollectionUI#v1.0.0"
+"com.zhangguozhong.collectionui": "https://github.com/zhangguozhong/CollectionUI.git?path=/Assets/CollectionUI#v1.1.0"
 ```
 
 包会自动声明 UGUI 依赖。建议固定版本标签；升级时将 URL 中的标签改成新的已发布版本。卸载时在 Package Manager 选择 `Collection UI → Remove`，自行生成到 Assets 的演示副本会保留，可按需删除。
@@ -114,6 +114,12 @@ collection.ApplySnapshot(snapshot); // panel 此时必须具有正数宽度
 `AutoHeight` 只影响 Expanded：开启后高度跟随内容，空内容可以缩至零；关闭后保留外部指定高度，不自动裁剪。组件保留宿主宽度、锚点、轴心和位置；希望顶边固定时应设置顶部轴心。高度自适应时，不要让父布局或 ContentSizeFitter 同时控制该高度。
 
 大量数据请使用 Scroll。Expanded 不支持滚动定位，也不会自动裁剪内容。Scroll 的 Content 高度始终跟随布局，与 AutoHeight 无关。
+
+### 折叠屏和自定义分辨率
+
+将 Scroll 模式的 Viewport 或 Expanded 模式的宿主锚定到业务可用区域。折叠、旋转或窗口缩放导致实际宽度变化时，组件在 LateUpdate 自动重排；只有视口高度变化时更新可见范围。Canvas 像素比例变化也会触发重测。业务负责将安全区或折痕转换为面板边界。
+
+需要同帧取得新布局时，在更新面板 RectTransform 后调用 `collection.RefreshViewport()`。自定义像素比例或字体测量规则变化时，先更新业务测量器，再调用 `collection.RefreshViewport(remeasure: true)`。在测量和绑定回调之外调用。
 
 ## 3. 数据与尺寸
 

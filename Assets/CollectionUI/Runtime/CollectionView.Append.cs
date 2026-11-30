@@ -25,8 +25,9 @@ namespace CollectionUI
             {
                 EnsureInitialized();
                 UpdateAncestorLayout();
+                ObserveCanvasScale();
                 float width = AvailableWidth;
-                if (width != layoutWidth)
+                if (width != layoutWidth || sizesDirty)
                     return false;
                 // 全局普通 ID 由已发布结果的索引验证，本页用小集合判重；不重新扫描旧数据。
                 var ids = new HashSet<string>(StringComparer.Ordinal);
