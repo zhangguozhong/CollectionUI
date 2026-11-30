@@ -15,9 +15,41 @@ namespace CollectionUI
             // 续排状态只读发布；下一次追加必须复制列高数组，不能修改旧结果。
             internal float[] ColumnHeights;
             internal float RowY, RowHeight, NextX, ItemBottom;
+            // 在 [MinAvailable, WrapAt) 内，已接受的行仍放得下，已换行的项仍需换行。
+            internal float MinAvailable, WrapAt = float.PositiveInfinity;
+            internal bool NeedsExactWidth;
+
+            internal void RecordFlow(float rowEnd, float itemWidth, bool wraps)
+            {
+                if (wraps)
+                    WrapAt = Math.Min(WrapAt, rowEnd);
+                MinAvailable = Math.Max(MinAvailable, wraps ? itemWidth : rowEnd);
+            }
+
+            internal void CopyWidthLimits(SectionGeometry source)
+            {
+                MinAvailable = source.MinAvailable;
+                WrapAt = source.WrapAt;
+                NeedsExactWidth = source.NeedsExactWidth;
+            }
         }
 
         internal readonly Dictionary<string, SectionGeometry> Sections;
+        internal bool CanKeepWidth(float width)
+        {
+            foreach (var section in Sections.Values)
+            {
+                var settings = section.Metadata.Layout;
+                float available = width - settings.Insets.Left - settings.Insets.Right;
+                if (section.NeedsExactWidth || settings.Mode == LayoutMode.Skyline ||
+                    available <= 0 || available < section.MinAvailable || available >= section.WrapAt)
+                    return false;
+                if (settings.Mode == LayoutMode.Columns && available <= (settings.ColumnCount - 1) * settings.HorizontalSpacing)
+                    return false;
+            }
+            return true;
+        }
+
         readonly LayoutEntryBlocks entries;
         readonly PersistentLayoutLookup<int> byKey, byItem;
         readonly PersistentLayoutLookup<int[]> supplementaryById;
@@ -285,6 +317,7 @@ namespace CollectionUI
                 int itemStart = append ? old.Metadata.Items.Count : 0;
                 if (append)
                 {
+                    geometry.CopyWidthLimits(old);
                     // 头部与原条目的矩形不变；页脚必须移到新增内容之后。
                     for (int i = old.FirstEntry; i < old.FirstEntry + old.Count; i++)
                     {
@@ -300,7 +333,7 @@ namespace CollectionUI
                 bool hasBlock = false;
                 if (!append && section.Header != null)
                 {
-                    var size = Resolve(section.Header, available, measure);
+                    var size = Resolve(section.Header, available, measure, geometry);
                     AddPositioned(entries, viewportWidth, section, si, section.Header, -1, ElementKind.Header, settings.Insets.Left, y, size);
                     y += size.y;
                     hasBlock = true;
@@ -327,7 +360,7 @@ namespace CollectionUI
                             for (int c = 1; c < heights.Length; c++)
                                 if (heights[c] < heights[column])
                                     column = c;
-                            var size = Resolve(section.Items[i], width, measure);
+                            var size = Resolve(section.Items[i], width, measure, geometry);
                             float x = settings.Insets.Left + column * (width + settings.HorizontalSpacing);
                             AddPositioned(entries, viewportWidth, section, si, section.Items[i], i, ElementKind.Item, x, heights[column], size);
                             bottom = Math.Max(bottom, heights[column] + size.y);
@@ -341,8 +374,9 @@ namespace CollectionUI
                         bool hasRowItem = append;
                         for (int i = itemStart; i < section.Items.Count; i++)
                         {
-                            var size = Resolve(section.Items[i], available, measure);
+                            var size = Resolve(section.Items[i], available, measure, geometry);
                             float x = hasRowItem ? nextX + settings.HorizontalSpacing : 0;
+                            geometry.RecordFlow(x + size.x, size.x, hasRowItem && x + size.x > available);
                             if (hasRowItem && x + size.x > available)
                             {
                                 rowY += rowHeight + settings.VerticalSpacing;
@@ -373,7 +407,7 @@ namespace CollectionUI
                         var deque = new int[16];
                         for (int i = 0; i < section.Items.Count; i++)
                         {
-                            var size = Resolve(section.Items[i], available, measure);
+                            var size = Resolve(section.Items[i], available, measure, geometry);
                             float bestX = 0, bestY = float.PositiveInfinity;
                             // 单调队列维护预留横向范围内的最大高度；单个条目的所有候选位置合计为 O(分段数)。
                             if (deque.Length < skyline.Count)
@@ -442,7 +476,7 @@ namespace CollectionUI
                 {
                     if (hasBlock)
                         y += settings.VerticalSpacing;
-                    var size = Resolve(section.Footer, available, measure);
+                    var size = Resolve(section.Footer, available, measure, geometry);
                     AddPositioned(entries, viewportWidth, section, si, section.Footer, -2, ElementKind.Footer, settings.Insets.Left, y, size);
                     y += size.y;
                 }
@@ -488,6 +522,7 @@ namespace CollectionUI
                 Start = old.Start,
                 Count = old.Count + added.Count
             };
+            geometry.CopyWidthLimits(old);
             float bottom = old.ItemBottom;
             if (settings.Mode == LayoutMode.Columns)
             {
@@ -501,7 +536,7 @@ namespace CollectionUI
                     for (int c = 1; c < heights.Length; c++)
                         if (heights[c] < heights[column])
                             column = c;
-                    var size = Resolve(added[i], width, measure);
+                    var size = Resolve(added[i], width, measure, geometry);
                     float x = settings.Insets.Left + column * (width + settings.HorizontalSpacing);
                     AddPositioned(tail, previous.ContentWidth, section, sectionIndex, added[i], itemStart + i, ElementKind.Item, x, heights[column], size);
                     bottom = Math.Max(bottom, heights[column] + size.y);
@@ -513,8 +548,9 @@ namespace CollectionUI
                 float rowY = old.RowY, rowHeight = old.RowHeight, nextX = old.NextX;
                 for (int i = 0; i < added.Count; i++)
                 {
-                    var size = Resolve(added[i], available, measure);
+                    var size = Resolve(added[i], available, measure, geometry);
                     float x = nextX + settings.HorizontalSpacing;
+                    geometry.RecordFlow(x + size.x, size.x, x + size.x > available);
                     if (x + size.x > available)
                     {
                         rowY += rowHeight + settings.VerticalSpacing;
@@ -579,6 +615,7 @@ namespace CollectionUI
                     next.ColumnHeights[i] += delta;
             }
 
+            next.CopyWidthLimits(old);
             next.RowY = old.RowY + delta;
             next.RowHeight = old.RowHeight;
             next.NextX = old.NextX;
@@ -630,10 +667,17 @@ namespace CollectionUI
             entries.Add(new LayoutEntry { Item = item, SectionId = section.Id, SectionIndex = si, ItemIndex = ii, Kind = kind, Rect = new Rect(x, y, size.x, size.y) });
         }
 
-        static Vector2 Resolve(CollectionItem item, float available, Func<CollectionItem, float, Vector2> measure)
+        static Vector2 Resolve(CollectionItem item, float available, Func<CollectionItem, float, Vector2> measure, LayoutResult.SectionGeometry geometry)
         {
             // 先解析自动宽度，再按尺寸模式求值；测量回调返回的实际尺寸也必须通过边界和有限性校验。
             var spec = item.Size;
+            // 业务回调可能对任意宽度差作出不同决定。自动测量及自适应比例高度保留精确重排。
+            var section = geometry.Metadata;
+            bool flowItem = section.Layout.Mode == LayoutMode.Flow && item != section.Header && item != section.Footer;
+            bool dependsOnAvailable = spec.Width == 0 && (spec.Mode != ItemSizeMode.Fixed || flowItem);
+            if (dependsOnAvailable || (section.Layout.Mode == LayoutMode.Columns && spec.Width > 0))
+                geometry.NeedsExactWidth = true;
+            geometry.MinAvailable = Math.Max(geometry.MinAvailable, spec.Width);
             NonNegative(spec.Width, "Item width (zero means auto)");
             float width = spec.Width == 0 ? available : spec.Width;
             Vector2 size;
@@ -657,6 +701,8 @@ namespace CollectionUI
                     throw new ArgumentException("Unknown size mode.");
             }
 
+            if (spec.Width > 0)
+                geometry.MinAvailable = Math.Max(geometry.MinAvailable, size.x);
             Positive(size.x, "Resolved item width");
             Positive(size.y, "Resolved item height");
             if (size.x > available)

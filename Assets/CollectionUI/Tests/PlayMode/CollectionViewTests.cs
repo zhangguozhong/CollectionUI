@@ -240,6 +240,50 @@ namespace CollectionUI.Tests
             Assert.AreEqual(150, view.Layout.Entries[0].Rect.height);
         }
 
+        [TestCase(LayoutDirection.LeftToRight, false)]
+        [TestCase(LayoutDirection.RightToLeft, false)]
+        [TestCase(LayoutDirection.LeftToRight, true)]
+        [TestCase(LayoutDirection.RightToLeft, true)]
+        public void SubpixelWidthNoisePreservesLayoutButExactFitChangesRow(LayoutDirection direction, bool measured)
+        {
+            var data = Data(1);
+            var section = data.Sections[0];
+            section.Layout.Mode = LayoutMode.Flow;
+            section.Layout.Direction = direction;
+            section.Layout.HorizontalSpacing = 0;
+            section.Layout.Insets = default;
+            var size = measured ? ItemSize.Measured() : ItemSize.Fixed(300, 40);
+            section.Items[0].Size = size;
+            view.MeasureItem = (item, width) => new Vector2(300, 40);
+            view.ApplySnapshot(data);
+            view.ApplyChanges(new CollectionChangeSet().InsertItem("section", 1,
+                new CollectionItem { Id = "tail", ReuseIdentifier = "card", Size = size }));
+            var original = view.Layout;
+            var panel = (RectTransform)view.transform;
+            for (int i = 0; i < 6; i++)
+            {
+                panel.sizeDelta = new Vector2(i % 2 == 0 ? 600.02f : 600, 800);
+                int builds = view.LayoutBuildCount;
+                view.RefreshViewport();
+                Assert.AreSame(original, view.Layout);
+                if (!measured || i > 0)
+                    Assert.AreEqual(builds, view.LayoutBuildCount);
+            }
+            panel.sizeDelta = new Vector2(599.98f, 800);
+            view.RefreshViewport();
+            Assert.Greater(view.Layout.Entries[1].Rect.y, view.Layout.Entries[0].Rect.y);
+            panel.sizeDelta = new Vector2(600, 800);
+            view.RefreshViewport();
+            Assert.AreEqual(view.Layout.Entries[0].Rect.y, view.Layout.Entries[1].Rect.y);
+            // 多个微小步长最终越过容差时，必须采用新的真实宽度。
+            for (int i = 1; i <= 6; i++)
+            {
+                panel.sizeDelta = new Vector2(600 + i * 0.02f, 800);
+                view.RefreshViewport();
+            }
+            Assert.Greater(view.Layout.ContentWidth, 600.09f);
+        }
+
         [UnityTest]
         public IEnumerator ResizeRebuildsAndPreservesAnchor()
         {

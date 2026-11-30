@@ -68,6 +68,8 @@ namespace CollectionUI
         bool initialized, expanded, expandedDirty;
         CollectionSnapshot snapshot;
         float layoutWidth = -1;
+        readonly float[] verifiedWidths = new float[4];
+        int verifiedWidthCount, nextVerifiedWidth;
         bool refreshing, sizesDirty, applying;
         LayoutResult refreshedLayout;
         Rect refreshedRegion;
@@ -632,12 +634,27 @@ namespace CollectionUI
             float width = AvailableWidth;
             if (width <= 0)
                 return;
-            if (width != layoutWidth || sizesDirty || dirtyItems.Count > 0)
+            // 以最后提交的宽度为基准，渐进变化不会被每帧吞掉。容差最多 0.1 个物理像素。
+            bool close = Mathf.Abs(width - layoutWidth) <= 0.1f / Mathf.Max(1, observedScale);
+            bool comparable = close && layoutEngine is DefaultCollectionLayout;
+            bool changed = width != layoutWidth && !(comparable && (Layout.CanKeepWidth(width) ||
+                Array.IndexOf(verifiedWidths, width, 0, verifiedWidthCount) >= 0));
+            if (changed || sizesDirty || dirtyItems.Count > 0)
             {
                 applying = true;
                 try
                 {
                     var next = Build(snapshot, width, out var nextSizes);
+                    // 任意业务测量器无法预知换行点。首次遇到新宽度精确测量，仅记住已经验证的宽度。
+                    if (changed && comparable && !sizesDirty && dirtyItems.Count == 0 && SameVerticalLayout(next))
+                    {
+                        verifiedWidths[nextVerifiedWidth] = width;
+                        nextVerifiedWidth = (nextVerifiedWidth + 1) % verifiedWidths.Length;
+                        verifiedWidthCount = Math.Min(verifiedWidthCount + 1, verifiedWidths.Length);
+                        if (!expanded)
+                            RefreshVisibleCore();
+                        return;
+                    }
                     var anchor = CaptureAnchor();
                     var revisions = BuildPresentationRevisions(next, null);
                     ReconcileActive(next);
@@ -657,6 +674,21 @@ namespace CollectionUI
             }
             else if (!expanded)
                 RefreshVisible(); // 也处理没有滚动事件的视口高度变化；Expanded 未变化时无需每帧遍历。
+        }
+
+        bool SameVerticalLayout(LayoutResult next)
+        {
+            if (Layout.ContentHeight != next.ContentHeight || Layout.Entries.Count != next.Entries.Count)
+                return false;
+            for (int i = 0; i < next.Entries.Count; i++)
+            {
+                var previous = Layout.Entries[i].Rect;
+                var current = next.Entries[i].Rect;
+                if (previous.y != current.y || previous.height != current.height ||
+                    previous.width != current.width || Mathf.Abs(previous.x - current.x) > Mathf.Abs(next.ContentWidth - layoutWidth))
+                    return false;
+            }
+            return true;
         }
 
         struct Anchor
@@ -705,6 +737,7 @@ namespace CollectionUI
         // 只有明确拥有高度的模式才写回尺寸；普通节点的位置和锚点由父布局/业务保留。
         void CommitLayout(Anchor anchor)
         {
+            verifiedWidthCount = nextVerifiedWidth = 0;
             if (!expanded || autoHeight)
                 content.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, Layout.ContentHeight);
             if (expanded)

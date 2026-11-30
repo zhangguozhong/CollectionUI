@@ -1,6 +1,6 @@
 {
   "name": "com.zhangguozhong.collectionui",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "displayName": "Collection UI",
   "description": "通用 Unity UGUI 集合视图：分组瀑布流、Flow 标签布局、虚拟化、差量更新、刷新加载和 RTL。",
   "unity": "2022.3",
