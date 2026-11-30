@@ -16,7 +16,12 @@ namespace CollectionUI.Tests
         public IEnumerator ScrollWhileFoldingLeftToRight() => Run(false);
         [UnityTest]
         public IEnumerator ScrollWhileFoldingRightToLeft() => Run(true);
-        IEnumerator Run(bool rtl)
+        [UnityTest]
+        public IEnumerator InsertWhileScrollingLeftToRight() => Run(false, true);
+        [UnityTest]
+        public IEnumerator InsertWhileScrollingRightToLeft() => Run(true, true);
+
+        IEnumerator Run(bool rtl, bool insert = false)
         {
             if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
                 Assert.Ignore("逐帧检查实际画面需要图形设备。");
@@ -63,6 +68,42 @@ namespace CollectionUI.Tests
                 v.ScrollToItem("item-400");
                 scroll.StopMovement();
                 yield return null;
+                if (insert)
+                {
+                    var settingsForInsert = v.GetSnapshotCopy().Sections.Select(section => section.Layout).ToArray();
+                    foreach (int count in new[] { 1, 20, 50 })
+                    {
+                        scroll.velocity = new Vector2(0, 600);
+                        yield return null;
+                        float offset = scroll.content.anchoredPosition.y;
+                        var visible = new System.Collections.Generic.List<int>();
+                        v.Layout.Query(new Rect(0, offset, v.Layout.ContentWidth, vp.rect.height), visible);
+                        var anchor = visible.Select(i => v.Layout.Entries[i]).OrderBy(e => Mathf.Abs(e.Rect.y - offset)).First();
+                        float relative = anchor.Rect.y - offset;
+                        Vector2 velocity = scroll.velocity;
+                        Assert.Greater(velocity.y, 0);
+                        Assert.IsTrue(v.Layout.TryGetItem("item-400", out var target));
+                        var changes = new CollectionChangeSet();
+                        for (int i = 0; i < count; i++)
+                        {
+                            var item = target.Item.Copy();
+                            item.Id = "insert-" + count + "-" + i;
+                            changes.InsertItem(target.SectionId, target.ItemIndex + i, item);
+                        }
+
+                        int before = renders;
+                        v.ApplyChanges(changes);
+                        Assert.IsTrue(v.Layout.TryGetKey(anchor.Key, out var next));
+                        Assert.AreEqual(relative, next.Rect.y - scroll.content.anchoredPosition.y, .03f);
+                        Assert.AreEqual(velocity, scroll.velocity);
+                        yield return null;
+                        Assert.Greater(renders, before);
+                        CheckVisiblePixels(scroll, vp, v, cam, rt, pixels, count);
+                        CheckRows(v, v.Layout.ContentWidth, rtl, settingsForInsert);
+                    }
+                    yield break;
+                }
+
                 // 两次展开和收起，反向滚动时也应保留本帧滚动后的锚点。
                 float maxDrift = 0;
                 var settings = v.GetSnapshotCopy().Sections.Select(section => section.Layout).ToArray();

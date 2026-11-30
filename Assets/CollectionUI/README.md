@@ -2,7 +2,7 @@
 
 CollectionUI 用于在 Unity UGUI 中显示分组列表、瀑布流和自动换行标签。适用于 Unity 2022.3 / UGUI 1.0，支持普通节点展开和 ScrollRect 滚动。
 
-推荐使用 **GitHub + UPM** 安装，当前稳定版本为 **v1.1.2**。安装地址、升级方式及旧版迁移说明见 [导入与演示](#1-导入与演示)。
+推荐使用 **GitHub + UPM** 安装，当前稳定版本为 **v1.2.0**。安装地址、升级方式及旧版迁移说明见 [导入与演示](#1-导入与演示)。
 
 本文只说明如何使用。示例中的业务模型、尺寸提供者及请求处理方法由使用方实现。
 
@@ -29,13 +29,13 @@ CollectionUI 用于在 Unity UGUI 中显示分组列表、瀑布流和自动换�
 3. 粘贴下面的地址并点击 `Add`：
 
 ```text
-https://github.com/zhangguozhong/CollectionUI.git?path=/Assets/CollectionUI#v1.1.2
+https://github.com/zhangguozhong/CollectionUI.git?path=/Assets/CollectionUI#v1.2.0
 ```
 
 也可以在工程 `Packages/manifest.json` 的 `dependencies` 中加入（保留已有依赖）：
 
 ```json
-"com.zhangguozhong.collectionui": "https://github.com/zhangguozhong/CollectionUI.git?path=/Assets/CollectionUI#v1.1.2"
+"com.zhangguozhong.collectionui": "https://github.com/zhangguozhong/CollectionUI.git?path=/Assets/CollectionUI#v1.2.0"
 ```
 
 包会自动声明 UGUI 依赖。建议固定版本标签；升级时将 URL 中的标签改成新的已发布版本。卸载时在 Package Manager 选择 `Collection UI → Remove`，自行生成到 Assets 的演示副本会保留，可按需删除。
@@ -322,7 +322,9 @@ collection.ApplyChanges(changes);
 loadedCount += pageItems.Count; // 提交成功后更新业务计数
 ```
 
-`loadedCount` 是该分区已有条目数；每个条目 ID 必须全局唯一。不要为追加一页反复调用 `GetSnapshotCopy()` 或逐条提交。快照的最后一个分区非空且使用内置 Columns/Flow 布局时，连续尾部追加自动使用增量路径，LTR/RTL 均支持；首次空列表和其他更新方式使用通用路径，无需业务切换 API。
+`loadedCount` 是该分区已有条目数；每个条目 ID 必须全局唯一。不要为追加一页反复调用 `GetSnapshotCopy()` 或逐条提交。快照的最后一个分区非空且使用内置 Columns/Flow 布局时，连续尾部追加自动使用增量路径，LTR/RTL 均支持；首次空列表使用通用路径。
+
+在分区中间连续插入时，将示例中的 `loadedCount + i` 替换为 `startIndex + i`，整批调用一次 `ApplyChanges`。后续元素按新顺序排版，组件自动保持滚动锚点。
 
 ### 吸顶与定位
 

@@ -7,18 +7,20 @@ namespace CollectionUI
 {
     public sealed partial class CollectionView
     {
-        // 只接受最后一个已显示非空分区的纯尾部追加。任何可能使旧尺寸或旧位置失效的条件
-        // 都交回普通提交路径；业务不需要改用另一套追加 API。
-        bool TryApplyTailAppend(CollectionChangeSet changes)
+        // 稳定宽度下，只验证这批连续插入的条目。其余操作仍走有序事务。
+        bool TryApplyInsertions(CollectionChangeSet changes)
         {
-            if (snapshot == null || Layout == null || snapshot.Sections.Count == 0 || !(layoutEngine is DefaultCollectionLayout) || sizesDirty || dirtyItems.Count != 0)
+            if (snapshot == null || Layout == null || !(layoutEngine is DefaultCollectionLayout) || sizesDirty || dirtyItems.Count != 0)
                 return false;
-            int sectionIndex = snapshot.Sections.Count - 1;
+            var id = changes.InsertionSectionId;
+            if (id == null || !Layout.Sections.TryGetValue(id, out var geometry) || geometry.Count == 0)
+                return false;
+            int sectionIndex = Layout.Entries[geometry.FirstEntry].SectionIndex;
             var previousSection = snapshot.Sections[sectionIndex];
-            if (previousSection.Items.Count == 0 || previousSection.Layout.Mode == LayoutMode.Skyline || !Layout.Sections.ContainsKey(previousSection.Id))
+            if (previousSection.Items.Count == 0 || !changes.TryGetInsertions(previousSection, out int startIndex, out var added))
                 return false;
-            if (!changes.TryGetTailInsertions(previousSection, out var added))
-                return false;
+            bool append = sectionIndex == snapshot.Sections.Count - 1 && startIndex == previousSection.Items.Count &&
+                previousSection.Layout.Mode != LayoutMode.Skyline;
             using var applyScope = ApplyMarker.Auto();
             applying = true;
             try
@@ -51,8 +53,15 @@ namespace CollectionUI
                     Layout = previousSection.Layout.Copy(),
                     Items = new List<CollectionItem>(previousSection.Items.Count + added.Count)
                 };
-                section.Items.AddRange(previousSection.Items);
+                // 一次写入前缀、整批新元素和后缀。旧快照仍可读。
+                if (startIndex == previousSection.Items.Count)
+                    section.Items.AddRange(previousSection.Items);
+                else
+                    for (int i = 0; i < startIndex; i++)
+                        section.Items.Add(previousSection.Items[i]);
                 section.Items.AddRange(added);
+                for (int i = startIndex; i < previousSection.Items.Count; i++)
+                    section.Items.Add(previousSection.Items[i]);
                 var candidate = new CollectionSnapshot
                 {
                     Sections = new List<CollectionSection>(snapshot.Sections)
@@ -63,14 +72,21 @@ namespace CollectionUI
                 var used = new HashSet<SizeKey>();
                 long start = Stopwatch.GetTimestamp();
                 LayoutResult next;
+                int firstNewEntry = geometry.FirstEntry + (section.Header == null ? 0 : 1) + startIndex;
+                Vector2 MeasureInsertion(CollectionItem item, float available)
+                {
+                    if (!append && sizes.TryGetValue(MeasurementKey(item, available), out var cached))
+                        return cached;
+                    return Measure(item, available, stagedSizes, used);
+                }
                 using (LayoutMarker.Auto())
-                    next = SectionedLayout.AppendTail(Layout, section, sectionIndex, added, (item, available) => Measure(item, available, stagedSizes, used));
+                    next = append ? SectionedLayout.AppendTail(Layout, section, sectionIndex, added, MeasureInsertion)
+                        : SectionedLayout.BuildInsertion(candidate, width, MeasureInsertion, Layout, sectionIndex, firstNewEntry, added.Count);
                 LastLayoutMilliseconds = (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
                 LayoutBuildCount++;
                 var anchor = CaptureAnchor();
                 ReconcileActive(next);
                 long revision = presentationRevision + 1;
-                int firstNewEntry = Layout.Entries.Count - (previousSection.Footer == null ? 0 : 1);
                 // 已有条目与页脚只改变几何，不修改展示修订；新增条目才增加修订记录。
                 for (int i = firstNewEntry; i < firstNewEntry + added.Count; i++)
                     presentationRevisions.Add(next.Entries[i].Key, revision);

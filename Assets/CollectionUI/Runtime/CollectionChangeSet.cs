@@ -8,9 +8,9 @@ namespace CollectionUI
     public sealed class CollectionChangeSet
     {
         readonly List<Action<Transaction>> operations = new List<Action<Transaction>>();
-        readonly List<TailInsertion> tailInsertions = new List<TailInsertion>();
+        readonly List<Insertion> insertions = new List<Insertion>();
         bool onlyInsertions = true;
-        struct TailInsertion
+        struct Insertion
         {
             internal string SectionId;
             internal int Index;
@@ -25,7 +25,7 @@ namespace CollectionUI
         {
             var copy = CopyItem(item);
             operations.Add(transaction => transaction.InsertItem(sectionId, index, copy.Copy()));
-            tailInsertions.Add(new TailInsertion { SectionId = sectionId, Index = index, Item = copy });
+            insertions.Add(new Insertion { SectionId = sectionId, Index = index, Item = copy });
             return this;
         }
 
@@ -92,18 +92,21 @@ namespace CollectionUI
             return this;
         }
 
-        // 依据已记录的操作语义识别纯尾部追加，不扫描或比较已有条目。
+        // 依据已记录的操作语义识别同分区的连续插入，不扫描或比较已有条目。
         // 不满足时交回普通事务；这里不缩减普通差量操作的验证契约。
-        internal bool TryGetTailInsertions(CollectionSection section, out List<CollectionItem> added)
+        internal string InsertionSectionId => onlyInsertions && insertions.Count > 0 ? insertions[0].SectionId : null;
+
+        internal bool TryGetInsertions(CollectionSection section, out int start, out List<CollectionItem> added)
         {
+            start = onlyInsertions && insertions.Count > 0 ? insertions[0].Index : -1;
             added = null;
-            if (!onlyInsertions || tailInsertions.Count == 0)
+            if (start < 0 || start > section.Items.Count)
                 return false;
-            for (int i = 0; i < tailInsertions.Count; i++)
-                if (tailInsertions[i].SectionId != section.Id || tailInsertions[i].Index != section.Items.Count + i)
+            for (int i = 0; i < insertions.Count; i++)
+                if (insertions[i].SectionId != section.Id || insertions[i].Index != start + i)
                     return false;
-            added = new List<CollectionItem>(tailInsertions.Count);
-            foreach (var insertion in tailInsertions)
+            added = new List<CollectionItem>(insertions.Count);
+            foreach (var insertion in insertions)
                 added.Add(insertion.Item.Copy().PrepareLayoutKey(ElementKind.Item, section.Id));
             return true;
         }
@@ -112,6 +115,8 @@ namespace CollectionUI
         {
             var transaction = new Transaction(source.CopyForTransaction());
             forced = transaction.Forced;
+            if (InsertionSectionId != null && transaction.TryInsertRange(this))
+                return transaction.Data;
             foreach (var operation in operations)
                 operation(transaction);
             return transaction.Data;
@@ -200,6 +205,25 @@ namespace CollectionUI
             {
                 foreach (var item in section.Items)
                     items.Remove(item.Id);
+            }
+
+            // 自定义布局、宽度变化等走通用事务时，连续插入也只移动和重编号一次后缀。
+            internal bool TryInsertRange(CollectionChangeSet changes)
+            {
+                var section = Data.Sections[SectionIndex(changes.InsertionSectionId)];
+                if (!changes.TryGetInsertions(section, out int start, out var added))
+                    return false;
+                var pageIds = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var item in added)
+                {
+                    RequireUnusedItem(item.Id);
+                    if (!pageIds.Add(item.Id))
+                        throw new ArgumentException("Duplicate item ID: " + item.Id);
+                    ForceItem(section, item, ElementKind.Item);
+                }
+                section.Items.InsertRange(start, added);
+                ReindexItems(section, start);
+                return true;
             }
 
             public void InsertItem(string sectionId, int index, CollectionItem item)

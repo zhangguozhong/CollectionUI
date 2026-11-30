@@ -218,6 +218,68 @@ namespace CollectionUI.Tests
             }
         }
 
+        [TestCase(LayoutMode.Flow, LayoutDirection.LeftToRight)]
+        [TestCase(LayoutMode.Flow, LayoutDirection.RightToLeft)]
+        [TestCase(LayoutMode.Columns, LayoutDirection.RightToLeft)]
+        [TestCase(LayoutMode.Skyline, LayoutDirection.LeftToRight)]
+        public void MiddleInsertAndAppendPreserveIdentityGeometryAndOldResults(LayoutMode mode, LayoutDirection direction)
+        {
+            var data = Data(mode, direction);
+            var second = Data(mode, direction).Sections[0];
+            second.Id = "second";
+            second.Items.Clear();
+            second.Items.Add(Item(100));
+            data.Sections.Add(second);
+            view.ApplySnapshot(data);
+            var before = view.Layout;
+            int oldMeasurements = measurements;
+            var changes = new CollectionChangeSet();
+            for (int i = 0; i < 20; i++)
+                changes.InsertItem("s", 10 + i, Item(200 + i));
+            view.ApplyChanges(changes);
+            Assert.AreEqual(oldMeasurements + 20, measurements);
+            Assert.IsTrue(before.TryGetItem("i10", out var original));
+            Assert.AreEqual(10, original.ItemIndex);
+            Assert.IsFalse(before.TryGetItem("i200", out _));
+            Assert.AreSame(before.Entries[5], view.Layout.Entries[5]);
+            SameAsFull();
+            // 交替移动尾页脚和中间后缀，覆盖同名页眉/页脚和多次槽号映射。
+            for (int i = 0; i < 3; i++)
+            {
+                view.ApplyChanges(new CollectionChangeSet().InsertItem("second", 1 + 2 * i, Item(300 + i)));
+                view.ApplyChanges(new CollectionChangeSet().InsertItem("second", 0, Item(400 + i)));
+                foreach (var entry in view.Layout.Entries)
+                {
+                    Assert.IsTrue(view.Layout.TryGetKey(entry.Key, out var found));
+                    Assert.AreSame(entry, found);
+                    if (entry.Kind == ElementKind.Item)
+                    {
+                        Assert.IsTrue(view.Layout.TryGetItem(entry.Item.Id, out found));
+                        Assert.AreSame(entry, found);
+                    }
+                }
+                SameAsFull();
+            }
+        }
+
+        [Test]
+        public void MiddleInsertFailureCanRetryWithoutPublishingPartialPage()
+        {
+            view.ApplySnapshot(Data());
+            var before = view.Layout;
+            var standard = view.MeasureItem;
+            view.MeasureItem = (item, width) => item.Id == "i51" ? throw new InvalidOperationException() : standard(item, width);
+            var page = new CollectionChangeSet().InsertItem("s", 9, Item(50)).InsertItem("s", 10, Item(51));
+            Assert.Throws<InvalidOperationException>(() => view.ApplyChanges(page));
+            Assert.AreSame(before, view.Layout);
+            Assert.IsFalse(before.TryGetItem("i50", out _));
+            view.MeasureItem = standard;
+            int count = measurements;
+            view.ApplyChanges(page);
+            Assert.AreEqual(count + 2, measurements);
+            SameAsFull();
+        }
+
         [Test]
         public void FailedAppendDoesNotPublishIdsGeometryOrMeasurements()
         {

@@ -67,16 +67,74 @@ namespace CollectionUI
         /// <summary>是否仅为尾部分页更新了新增几何、身份索引和可见性索引。</summary>
         public bool IsIncrementalAppend { get; }
 
-        internal LayoutResult(List<LayoutEntry> source, float width, float height, Dictionary<string, SectionGeometry> sections)
+        // 身份索引返回不可变槽号。中间插入只重映射紧凑的整数表，旧 ID 不再逐个写字典。
+        readonly int[] slotIndices;
+        readonly int footerSlot = -1;
+        readonly int firstTailSlot;
+
+        // 有页脚的分区尾部追加时，页脚始终位于末尾；其后的新增槽号比展示索引大一。
+        // 到下一次中间插入时再将这段映射并入整数表，避免每次分页复制整表。
+        int IndexForSlot(int slot)
         {
-            var keys = new Dictionary<string, int>(source.Count, StringComparer.Ordinal);
-            var items = new Dictionary<string, int>(source.Count, StringComparer.Ordinal);
-            var supplements = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+            if (slot == footerSlot)
+                return entries.Count - 1;
+            if (footerSlot >= 0 && slot >= firstTailSlot)
+                return slot - 1;
+            return slotIndices != null && slot < slotIndices.Length ? slotIndices[slot] : slot;
+        }
+
+        internal LayoutResult(List<LayoutEntry> source, float width, float height, Dictionary<string, SectionGeometry> sections, LayoutResult beforeInsert = null, int firstNew = 0, int added = 0)
+        {
             Sections = sections;
             entries = new LayoutEntryBlocks(source);
             Entries = entries;
             ContentWidth = width;
             ContentHeight = height;
+            if (beforeInsert != null)
+            {
+                byKey = beforeInsert.byKey;
+                byItem = beforeInsert.byItem;
+                supplementaryById = beforeInsert.supplementaryById;
+                int oldCount = beforeInsert.entries.Count;
+                slotIndices = new int[source.Count];
+                for (int slot = 0; slot < oldCount; slot++)
+                {
+                    int index = beforeInsert.IndexForSlot(slot);
+                    slotIndices[slot] = index < firstNew ? index : index + added;
+                }
+                for (int j = 0; j < added; j++)
+                {
+                    int index = firstNew + j, slot = oldCount + j;
+                    slotIndices[slot] = index;
+                    byKey = byKey.Set(source[index].Key, slot);
+                    byItem = byItem.Set(source[index].Item.Id, slot);
+                }
+            }
+            else
+            {
+                var keys = new Dictionary<string, int>(source.Count, StringComparer.Ordinal);
+                var items = new Dictionary<string, int>(source.Count, StringComparer.Ordinal);
+                var supplements = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+                for (int i = 0; i < source.Count; i++)
+                {
+                    keys.Add(source[i].Key, i);
+                    if (source[i].Kind == ElementKind.Item)
+                        items.Add(source[i].Item.Id, i);
+                    else
+                    {
+                        if (!supplements.TryGetValue(source[i].Item.Id, out var indices))
+                            supplements.Add(source[i].Item.Id, indices = new List<int>());
+                        indices.Add(i);
+                    }
+                }
+
+                var supplementArrays = new Dictionary<string, int[]>(supplements.Count, StringComparer.Ordinal);
+                foreach (var pair in supplements)
+                    supplementArrays.Add(pair.Key, pair.Value.ToArray());
+                byKey = new PersistentLayoutLookup<int>(keys);
+                byItem = new PersistentLayoutLookup<int>(items);
+                supplementaryById = new PersistentLayoutLookup<int[]>(supplementArrays);
+            }
             var sorted = new int[source.Count];
             bool orderedByTop = true;
             for (int i = 0; i < source.Count; i++)
@@ -84,23 +142,7 @@ namespace CollectionUI
                 sorted[i] = i;
                 if (i > 0 && source[i].Rect.yMin < source[i - 1].Rect.yMin)
                     orderedByTop = false;
-                keys.Add(source[i].Key, i);
-                if (source[i].Kind == ElementKind.Item)
-                    items.Add(source[i].Item.Id, i);
-                else
-                {
-                    if (!supplements.TryGetValue(source[i].Item.Id, out var indices))
-                        supplements.Add(source[i].Item.Id, indices = new List<int>());
-                    indices.Add(i);
-                }
             }
-
-            var supplementArrays = new Dictionary<string, int[]>(supplements.Count, StringComparer.Ordinal);
-            foreach (var pair in supplements)
-                supplementArrays.Add(pair.Key, pair.Value.ToArray());
-            byKey = new PersistentLayoutLookup<int>(keys);
-            byItem = new PersistentLayoutLookup<int>(items);
-            supplementaryById = new PersistentLayoutLookup<int[]>(supplementArrays);
             if (!orderedByTop)
                 Array.Sort(sorted, (a, b) =>
                 {
@@ -123,26 +165,24 @@ namespace CollectionUI
             byItem = previous.byItem;
             supplementaryById = previous.supplementaryById;
             intervals = previous.intervals;
+            slotIndices = previous.slotIndices;
             if (retained < previous.entries.Count)
-                intervals = LayoutIntervalNode.Remove(intervals, previous.entries[retained], retained);
+            {
+                var footer = previous.entries[retained];
+                previous.byKey.TryGetValue(footer.Key, out footerSlot);
+                firstTailSlot = previous.footerSlot >= 0 ? previous.firstTailSlot : previous.entries.Count;
+                intervals = LayoutIntervalNode.Remove(intervals, footer, retained);
+            }
             for (int t = 0; t < tail.Count; t++)
             {
                 int i = retained + t;
                 var entry = tail[t];
-                byKey = byKey.Set(entry.Key, i);
                 if (entry.Kind == ElementKind.Item)
-                    byItem = byItem.Set(entry.Item.Id, i);
-                else
                 {
-                    // 尾页脚身份不变，只替换该身份对应的旧索引；同业务 ID 的其他补充元素保持原位。
-                    supplementaryById.TryGetValue(entry.Item.Id, out var oldIndices);
-                    var indices = (int[])oldIndices.Clone();
-                    for (int j = 0; j < indices.Length; j++)
-                        if (indices[j] == retained)
-                            indices[j] = i;
-                    supplementaryById = supplementaryById.Set(entry.Item.Id, indices);
+                    int slot = previous.entries.Count + t;
+                    byKey = byKey.Set(entry.Key, slot);
+                    byItem = byItem.Set(entry.Item.Id, slot);
                 }
-
                 intervals = LayoutIntervalNode.Insert(intervals, entry, i);
             }
 
@@ -189,7 +229,7 @@ namespace CollectionUI
             entry = null;
             if (id == null || !byItem.TryGetValue(id, out int index))
                 return false;
-            entry = entries[index];
+            entry = entries[IndexForSlot(index)];
             return true;
         }
 
@@ -209,16 +249,20 @@ namespace CollectionUI
             if (id == null)
                 return;
             if (byItem.TryGetValue(id, out var item))
-                results.Add(item);
+                results.Add(IndexForSlot(item));
             if (supplementaryById.TryGetValue(id, out var indices))
-                results.AddRange(indices);
+                foreach (int slot in indices)
+                    results.Add(IndexForSlot(slot));
         }
 
         // 可见单元格协调复用结果内已有索引，避免每次提交重新遍历构建字典。
         internal bool TryGetIndex(string key, out int index)
         {
-            if (key != null && byKey.TryGetValue(key, out index))
+            if (key != null && byKey.TryGetValue(key, out int slot))
+            {
+                index = IndexForSlot(slot);
                 return true;
+            }
             index = -1;
             return false;
         }
@@ -252,11 +296,19 @@ namespace CollectionUI
 
         // 仅供 CollectionView 提交私有候选快照；发布后条目被冻结，后续修改必须重新复制。
         internal static LayoutResult BuildOwned(CollectionSnapshot copy, float viewportWidth, Func<CollectionItem, float, Vector2> measure = null, LayoutResult previous = null, ISet<string> dirtySections = null)
+            => BuildCore(copy, viewportWidth, measure, previous, dirtySections, -1, 0, 0);
+
+        // 仅由完成增量身份验证的提交路径调用，previous 和新增范围必须来自同一份快照。
+        internal static LayoutResult BuildInsertion(CollectionSnapshot copy, float viewportWidth, Func<CollectionItem, float, Vector2> measure, LayoutResult previous, int sectionIndex, int firstNew, int added)
+            => BuildCore(copy, viewportWidth, measure, previous, null, sectionIndex, firstNew, added);
+
+        static LayoutResult BuildCore(CollectionSnapshot copy, float viewportWidth, Func<CollectionItem, float, Vector2> measure, LayoutResult previous, ISet<string> dirtySections, int insertionSection, int firstNew, int added)
         {
             if (copy == null)
                 throw new ArgumentNullException(nameof(copy));
             Positive(viewportWidth, "Viewport width");
-            Validate(copy);
+            if (insertionSection < 0)
+                Validate(copy);
             var entries = new List<LayoutEntry>();
             float y = 0, previousSectionSpacing = 0;
             bool hasSection = false;
@@ -278,8 +330,9 @@ namespace CollectionUI
                 float sectionStart = y;
                 int firstEntry = entries.Count;
                 LayoutResult.SectionGeometry old = null;
+                bool unchangedByInsert = insertionSection >= 0 && insertionSection != si && previous.Sections.TryGetValue(section.Id, out old);
                 bool reusable = canReuse && !dirtySections.Contains(section.Id) && previous.Sections.TryGetValue(section.Id, out old);
-                if (reusable && Equivalent(section, old.Metadata))
+                if (unchangedByInsert || (reusable && Equivalent(section, old.Metadata)))
                 {
                     // 前面分区的高度可能改变：复用内部几何，只整体平移，并绑定本次快照中的元数据。
                     float delta = sectionStart - old.Start;
@@ -313,6 +366,23 @@ namespace CollectionUI
                     FirstEntry = firstEntry,
                     Start = sectionStart
                 };
+                // 插入点之前的几何对象继续共享；后续项只重排位置，尺寸直接取自旧布局。
+                bool insertingHere = insertionSection == si;
+                int oldItemBase = firstEntry + (section.Header == null ? 0 : 1);
+                int insertionIndex = firstNew - oldItemBase;
+                if (insertingHere)
+                    geometry.CopyWidthLimits(previous.Sections[section.Id]);
+
+                Vector2 ItemSizeAt(int i, float availableWidth)
+                {
+                    if (insertingHere && (i < insertionIndex || i >= insertionIndex + added))
+                    {
+                        int oldIndex = i < insertionIndex ? i : i - added;
+                        return previous.Entries[oldItemBase + oldIndex].Rect.size;
+                    }
+                    return Resolve(section.Items[i], availableWidth, measure, geometry);
+                }
+
                 bool append = reusable && old.Start == sectionStart && CanAppend(section, old);
                 int itemStart = append ? old.Metadata.Items.Count : 0;
                 if (append)
@@ -360,9 +430,12 @@ namespace CollectionUI
                             for (int c = 1; c < heights.Length; c++)
                                 if (heights[c] < heights[column])
                                     column = c;
-                            var size = Resolve(section.Items[i], width, measure, geometry);
+                            var size = ItemSizeAt(i, width);
                             float x = settings.Insets.Left + column * (width + settings.HorizontalSpacing);
-                            AddPositioned(entries, viewportWidth, section, si, section.Items[i], i, ElementKind.Item, x, heights[column], size);
+                            if (insertingHere && i < insertionIndex)
+                                entries.Add(previous.Entries[oldItemBase + i]);
+                            else
+                                AddPositioned(entries, viewportWidth, section, si, section.Items[i], i, ElementKind.Item, x, heights[column], size);
                             bottom = Math.Max(bottom, heights[column] + size.y);
                             heights[column] += size.y + settings.VerticalSpacing;
                         }
@@ -374,7 +447,7 @@ namespace CollectionUI
                         bool hasRowItem = append;
                         for (int i = itemStart; i < section.Items.Count; i++)
                         {
-                            var size = Resolve(section.Items[i], available, measure, geometry);
+                            var size = ItemSizeAt(i, available);
                             float x = hasRowItem ? nextX + settings.HorizontalSpacing : 0;
                             geometry.RecordFlow(x + size.x, size.x, hasRowItem && x + size.x > available);
                             if (hasRowItem && x + size.x > available)
@@ -384,7 +457,10 @@ namespace CollectionUI
                                 x = 0;
                             }
 
-                            AddPositioned(entries, viewportWidth, section, si, section.Items[i], i, ElementKind.Item, settings.Insets.Left + x, rowY, size);
+                            if (insertingHere && i < insertionIndex)
+                                entries.Add(previous.Entries[oldItemBase + i]);
+                            else
+                                AddPositioned(entries, viewportWidth, section, si, section.Items[i], i, ElementKind.Item, settings.Insets.Left + x, rowY, size);
                             rowHeight = Math.Max(rowHeight, size.y);
                             bottom = rowY + rowHeight;
                             nextX = x + size.x;
@@ -407,7 +483,7 @@ namespace CollectionUI
                         var deque = new int[16];
                         for (int i = 0; i < section.Items.Count; i++)
                         {
-                            var size = Resolve(section.Items[i], available, measure, geometry);
+                            var size = ItemSizeAt(i, available);
                             float bestX = 0, bestY = float.PositiveInfinity;
                             // 单调队列维护预留横向范围内的最大高度；单个条目的所有候选位置合计为 O(分段数)。
                             if (deque.Length < skyline.Count)
@@ -436,7 +512,10 @@ namespace CollectionUI
                                 }
                             }
 
-                            AddPositioned(entries, viewportWidth, section, si, section.Items[i], i, ElementKind.Item, settings.Insets.Left + bestX, bestY, size);
+                            if (insertingHere && i < insertionIndex)
+                                entries.Add(previous.Entries[oldItemBase + i]);
+                            else
+                                AddPositioned(entries, viewportWidth, section, si, section.Items[i], i, ElementKind.Item, settings.Insets.Left + bestX, bestY, size);
                             bottom = Math.Max(bottom, bestY + size.y);
                             float right = Math.Min(available, bestX + size.x + settings.HorizontalSpacing);
                             // 替换被新元素覆盖的天际线范围，保留左右未覆盖部分，供下一个条目继续搜索。
@@ -488,7 +567,7 @@ namespace CollectionUI
                 sectionGeometry.Add(section.Id, geometry);
             }
 
-            return new LayoutResult(entries, viewportWidth, y, sectionGeometry)
+            return new LayoutResult(entries, viewportWidth, y, sectionGeometry, insertionSection >= 0 ? previous : null, firstNew, added)
             {
                 ReusedSectionCount = reused,
                 RecomputedSectionCount = recomputed
