@@ -9,6 +9,7 @@ namespace CollectionUI
     {
         readonly List<Action<Transaction>> operations = new List<Action<Transaction>>();
         readonly List<Insertion> insertions = new List<Insertion>();
+        readonly List<string> removals = new List<string>();
         bool onlyInsertions = true;
         struct Insertion
         {
@@ -33,6 +34,7 @@ namespace CollectionUI
         public CollectionChangeSet RemoveItem(string itemId)
         {
             onlyInsertions = false;
+            removals.Add(itemId);
             operations.Add(transaction => transaction.RemoveItem(itemId));
             return this;
         }
@@ -111,11 +113,39 @@ namespace CollectionUI
             return true;
         }
 
+        // 允许业务按任意顺序提交同一区间的 ID。只有全部存在、互异且占满区间才合并。
+        internal bool OnlyRemovals => removals.Count > 0 && removals.Count == operations.Count;
+
+        internal bool TryGetRemovalRange(Func<string, (string section, int index)> locate, out string sectionId, out int first, out int count)
+        {
+            sectionId = null;
+            first = int.MaxValue;
+            count = removals.Count;
+            if (!OnlyRemovals)
+                return false;
+            var seen = count > 1 ? new HashSet<string>(StringComparer.Ordinal) : null;
+            int last = -1;
+            foreach (var id in removals)
+            {
+                var location = locate(id);
+                if (location.section == null || (sectionId != null && sectionId != location.section))
+                    return false;
+                if (seen != null && !seen.Add(id))
+                    throw new ArgumentException("Repeated removal: " + id);
+                sectionId = location.section;
+                first = Math.Min(first, location.index);
+                last = Math.Max(last, location.index);
+            }
+            return last - first + 1 == count;
+        }
+
         internal CollectionSnapshot Apply(CollectionSnapshot source, out HashSet<string> forced)
         {
             var transaction = new Transaction(source.CopyForTransaction());
             forced = transaction.Forced;
             if (InsertionSectionId != null && transaction.TryInsertRange(this))
+                return transaction.Data;
+            if (transaction.TryRemoveRange(this))
                 return transaction.Data;
             foreach (var operation in operations)
                 operation(transaction);
@@ -233,6 +263,22 @@ namespace CollectionUI
                 section.Items.Insert(index, item);
                 ReindexItems(section, index);
                 ForceItem(section, item, ElementKind.Item);
+            }
+
+            internal bool TryRemoveRange(CollectionChangeSet changes)
+            {
+                if (!changes.TryGetRemovalRange(id =>
+                {
+                    var location = Locate(id);
+                    return (location.Section.Id, location.Index);
+                }, out var sectionId, out int first, out int count))
+                    return false;
+                var section = Data.Sections[SectionIndex(sectionId)];
+                for (int i = first; i < first + count; i++)
+                    items.Remove(section.Items[i].Id);
+                section.Items.RemoveRange(first, count);
+                ReindexItems(section, first);
+                return true;
             }
 
             public void RemoveItem(string itemId)

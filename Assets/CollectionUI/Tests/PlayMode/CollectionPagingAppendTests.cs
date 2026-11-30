@@ -262,6 +262,69 @@ namespace CollectionUI.Tests
             }
         }
 
+        [TestCase(LayoutMode.Flow, LayoutDirection.LeftToRight)]
+        [TestCase(LayoutMode.Flow, LayoutDirection.RightToLeft)]
+        [TestCase(LayoutMode.Columns, LayoutDirection.RightToLeft)]
+        [TestCase(LayoutMode.Skyline, LayoutDirection.LeftToRight)]
+        public void ContinuousDeletionSharesPrefixAndAllowsIdsToReturn(LayoutMode mode, LayoutDirection direction)
+        {
+            view.ApplySnapshot(Data(mode, direction));
+            var before = view.Layout;
+            var changes = new CollectionChangeSet();
+            for (int i = 14; i >= 10; i--)
+                changes.RemoveItem("i" + i);
+            view.ApplyChanges(changes);
+            Assert.AreSame(before.Entries[3], view.Layout.Entries[3]);
+            Assert.AreEqual(30, measurements);
+            Assert.IsTrue(before.TryGetItem("i10", out _));
+            Assert.IsFalse(view.Layout.TryGetItem("i10", out _));
+            SameAsFull();
+            var removed = view.Layout;
+            view.ApplyChanges(new CollectionChangeSet().InsertItem("s", 25, Item(10)));
+            view.ApplyChanges(new CollectionChangeSet().InsertItem("s", 3, Item(11)));
+            view.ApplyChanges(new CollectionChangeSet().RemoveItem("i2"));
+            Assert.IsFalse(removed.TryGetItem("i10", out _));
+            Assert.AreEqual(32, measurements);
+            foreach (var entry in view.Layout.Entries)
+            {
+                Assert.IsTrue(view.Layout.TryGetKey(entry.Key, out var found));
+                Assert.AreSame(entry, found);
+            }
+            SameAsFull();
+            var retained = view.Layout;
+            Assert.Throws<ArgumentException>(() => view.ApplyChanges(new CollectionChangeSet().RemoveItem("i5").RemoveItem("i5")));
+            Assert.AreSame(retained, view.Layout);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void DeleteAndRefillAcrossIndexCompaction(bool footer)
+        {
+            view.ApplySnapshot(Data(footer: footer));
+            var original = view.Layout;
+            for (int pass = 0; pass < 12; pass++)
+            {
+                var changes = new CollectionChangeSet();
+                for (int i = 5; i < 25; i++)
+                    changes.RemoveItem("i" + i);
+                view.ApplyChanges(changes);
+                var deleted = view.Layout;
+                changes = new CollectionChangeSet();
+                for (int i = 5; i < 25; i++)
+                    changes.InsertItem("s", 10 + i - 5, Item(i));
+                view.ApplyChanges(changes);
+                Assert.IsFalse(deleted.TryGetItem("i12", out _));
+                Assert.IsTrue(original.TryGetItem("i12", out var old));
+                Assert.AreEqual(12, old.ItemIndex);
+                foreach (var entry in view.Layout.Entries)
+                {
+                    Assert.IsTrue(view.Layout.TryGetKey(entry.Key, out var found));
+                    Assert.AreSame(entry, found);
+                }
+                SameAsFull();
+            }
+        }
+
         [Test]
         public void MiddleInsertFailureCanRetryWithoutPublishingPartialPage()
         {

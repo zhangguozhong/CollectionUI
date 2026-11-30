@@ -354,16 +354,16 @@ namespace CollectionUI
             if (changes.Count == 0)
                 return;
             using var changesScope = ChangesMarker.Auto();
-            if (TryApplyInsertions(changes))
+            if (TryApplyItemRange(changes))
                 return;
             var candidate = changes.Apply(snapshot ?? new CollectionSnapshot(), out var forced);
-            ApplySnapshotCore(candidate, forced, true);
+            ApplySnapshotCore(candidate, forced, true, changes.OnlyRemovals);
         }
 
         /// <summary>复制并提交一份完整数据快照。先完成布局和模板验证，再替换显示状态；滚动模式尽量保持原可见项的位置。
         /// 宿主宽度必须已由父布局确定且大于零；不要在绑定、解绑或测量回调内递归调用。</summary>
         public void ApplySnapshot(CollectionSnapshot value) => ApplySnapshotCore(value, null);
-        void ApplySnapshotCore(CollectionSnapshot value, HashSet<string> forced, bool ownsData = false)
+        void ApplySnapshotCore(CollectionSnapshot value, HashSet<string> forced, bool ownsData = false, bool removing = false)
         {
             if (value == null)
                 throw new ArgumentNullException(nameof(value));
@@ -387,6 +387,21 @@ namespace CollectionUI
                         throw new ArgumentException("Unregistered template: " + entry.Item.ReuseIdentifier);
                 var anchor = CaptureAnchor();
                 var revisions = BuildPresentationRevisions(next, forced);
+                if (removing && anchor.Key != null && !next.TryGetIndex(anchor.Key, out _))
+                {
+                    // 通用事务也可清空或隐藏整个分区。按旧展示顺序寻找仍然存在的邻居。
+                    int i = anchor.Index + 1;
+                    while (i < Layout.Entries.Count && !next.TryGetIndex(Layout.Entries[i].Key, out _))
+                        i++;
+                    if (i == Layout.Entries.Count)
+                    {
+                        i = anchor.Index - 1;
+                        while (i >= 0 && !next.TryGetIndex(Layout.Entries[i].Key, out _))
+                            i--;
+                    }
+                    if (i >= 0)
+                        anchor.Key = Layout.Entries[i].Key;
+                }
                 ReconcileActive(next, forced);
                 snapshot = copy;
                 Layout = next;

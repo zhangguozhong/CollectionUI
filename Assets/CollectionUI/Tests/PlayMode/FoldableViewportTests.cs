@@ -21,7 +21,12 @@ namespace CollectionUI.Tests
         [UnityTest]
         public IEnumerator InsertWhileScrollingRightToLeft() => Run(true, true);
 
-        IEnumerator Run(bool rtl, bool insert = false)
+        [UnityTest]
+        public IEnumerator DeleteWhileScrollingLeftToRight() => Run(false, delete: true);
+        [UnityTest]
+        public IEnumerator DeleteWhileScrollingRightToLeft() => Run(true, delete: true);
+
+        IEnumerator Run(bool rtl, bool insert = false, bool delete = false)
         {
             if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
                 Assert.Ignore("逐帧检查实际画面需要图形设备。");
@@ -65,41 +70,65 @@ namespace CollectionUI.Tests
                 var scroll = v.ScrollRect;
                 var vp = scroll.viewport;
                 demo.enabled = false;
-                v.ScrollToItem("item-400");
+                v.ScrollToItem(delete ? "item-470" : "item-400");
                 scroll.StopMovement();
                 yield return null;
-                if (insert)
+                if (insert || delete)
                 {
-                    var settingsForInsert = v.GetSnapshotCopy().Sections.Select(section => section.Layout).ToArray();
-                    foreach (int count in new[] { 1, 20, 50 })
+                    var settingsForChange = v.GetSnapshotCopy().Sections.Select(section => section.Layout).ToArray();
+                    foreach (bool removeAnchor in delete ? new[] { false, true } : new[] { false })
                     {
-                        scroll.velocity = new Vector2(0, 600);
-                        yield return null;
-                        float offset = scroll.content.anchoredPosition.y;
-                        var visible = new System.Collections.Generic.List<int>();
-                        v.Layout.Query(new Rect(0, offset, v.Layout.ContentWidth, vp.rect.height), visible);
-                        var anchor = visible.Select(i => v.Layout.Entries[i]).OrderBy(e => Mathf.Abs(e.Rect.y - offset)).First();
-                        float relative = anchor.Rect.y - offset;
-                        Vector2 velocity = scroll.velocity;
-                        Assert.Greater(velocity.y, 0);
-                        Assert.IsTrue(v.Layout.TryGetItem("item-400", out var target));
-                        var changes = new CollectionChangeSet();
-                        for (int i = 0; i < count; i++)
+                        foreach (int count in new[] { 1, 20, 50 })
                         {
-                            var item = target.Item.Copy();
-                            item.Id = "insert-" + count + "-" + i;
-                            changes.InsertItem(target.SectionId, target.ItemIndex + i, item);
-                        }
+                            if (delete)
+                            {
+                                demo.Load(1000);
+                                v.ScrollToItem("item-500");
+                                scroll.StopMovement();
+                                yield return null;
+                            }
+                            scroll.velocity = new Vector2(0, 600);
+                            yield return null;
+                            float offset = scroll.content.anchoredPosition.y;
+                            var visible = new System.Collections.Generic.List<int>();
+                            v.Layout.Query(new Rect(0, offset, v.Layout.ContentWidth, vp.rect.height), visible);
+                            var anchor = visible.Select(i => v.Layout.Entries[i]).OrderBy(e => Mathf.Abs(e.Rect.y - offset)).First();
+                            float relative = anchor.Rect.y - offset;
+                            Vector2 velocity = scroll.velocity;
+                            Assert.Greater(velocity.y, 0);
+                            var expectedKey = anchor.Key;
+                            var changes = new CollectionChangeSet();
+                            if (delete)
+                            {
+                                Assert.AreEqual(ElementKind.Item, anchor.Kind);
+                                int anchorIndex = visible.First(i => v.Layout.Entries[i].Key == anchor.Key);
+                                int first = removeAnchor ? anchorIndex - count / 2 : anchorIndex - count;
+                                if (removeAnchor)
+                                    expectedKey = v.Layout.Entries[first + count].Key;
+                                for (int i = first; i < first + count; i++)
+                                    changes.RemoveItem(v.Layout.Entries[i].Item.Id);
+                            }
+                            else
+                            {
+                                Assert.IsTrue(v.Layout.TryGetItem("item-400", out var target));
+                                for (int i = 0; i < count; i++)
+                                {
+                                    var item = target.Item.Copy();
+                                    item.Id = "insert-" + count + "-" + i;
+                                    changes.InsertItem(target.SectionId, target.ItemIndex + i, item);
+                                }
+                            }
 
-                        int before = renders;
-                        v.ApplyChanges(changes);
-                        Assert.IsTrue(v.Layout.TryGetKey(anchor.Key, out var next));
-                        Assert.AreEqual(relative, next.Rect.y - scroll.content.anchoredPosition.y, .03f);
-                        Assert.AreEqual(velocity, scroll.velocity);
-                        yield return null;
-                        Assert.Greater(renders, before);
-                        CheckVisiblePixels(scroll, vp, v, cam, rt, pixels, count);
-                        CheckRows(v, v.Layout.ContentWidth, rtl, settingsForInsert);
+                            int before = renders;
+                            v.ApplyChanges(changes);
+                            Assert.IsTrue(v.Layout.TryGetKey(expectedKey, out var next));
+                            Assert.AreEqual(relative, next.Rect.y - scroll.content.anchoredPosition.y, .03f);
+                            Assert.AreEqual(velocity, scroll.velocity);
+                            yield return null;
+                            Assert.Greater(renders, before);
+                            CheckVisiblePixels(scroll, vp, v, cam, rt, pixels, count);
+                            CheckRows(v, v.Layout.ContentWidth, rtl, settingsForChange);
+                        }
                     }
                     yield break;
                 }
