@@ -74,7 +74,7 @@ namespace CollectionUI.Tests
             Assert.IsTrue(File.Exists(file), "Git 子目录必须包含 UPM package.json。");
             var manifest = JsonUtility.FromJson<Manifest>(File.ReadAllText(file));
             Assert.AreEqual("com.zhangguozhong.collectionui", manifest.name);
-            Assert.AreEqual("1.1.1", manifest.version);
+            Assert.AreEqual("1.1.2", manifest.version);
             Assert.AreEqual("2022.3", manifest.unity);
         }
     }

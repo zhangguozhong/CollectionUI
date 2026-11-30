@@ -2,7 +2,7 @@
 
 CollectionUI 用于在 Unity UGUI 中显示分组列表、瀑布流和自动换行标签。适用于 Unity 2022.3 / UGUI 1.0，支持普通节点展开和 ScrollRect 滚动。
 
-推荐使用 **GitHub + UPM** 安装，当前稳定版本为 **v1.1.1**。安装地址、升级方式及旧版迁移说明见 [导入与演示](#1-导入与演示)。
+推荐使用 **GitHub + UPM** 安装，当前稳定版本为 **v1.1.2**。安装地址、升级方式及旧版迁移说明见 [导入与演示](#1-导入与演示)。
 
 本文只说明如何使用。示例中的业务模型、尺寸提供者及请求处理方法由使用方实现。
 
@@ -29,13 +29,13 @@ CollectionUI 用于在 Unity UGUI 中显示分组列表、瀑布流和自动换�
 3. 粘贴下面的地址并点击 `Add`：
 
 ```text
-https://github.com/zhangguozhong/CollectionUI.git?path=/Assets/CollectionUI#v1.1.1
+https://github.com/zhangguozhong/CollectionUI.git?path=/Assets/CollectionUI#v1.1.2
 ```
 
 也可以在工程 `Packages/manifest.json` 的 `dependencies` 中加入（保留已有依赖）：
 
 ```json
-"com.zhangguozhong.collectionui": "https://github.com/zhangguozhong/CollectionUI.git?path=/Assets/CollectionUI#v1.1.1"
+"com.zhangguozhong.collectionui": "https://github.com/zhangguozhong/CollectionUI.git?path=/Assets/CollectionUI#v1.1.2"
 ```
 
 包会自动声明 UGUI 依赖。建议固定版本标签；升级时将 URL 中的标签改成新的已发布版本。卸载时在 Package Manager 选择 `Collection UI → Remove`，自行生成到 Assets 的演示副本会保留，可按需删除。
